@@ -1,0 +1,64 @@
+name: c6-bot
+# Lab cell C6b: post / edit text on a PR as github-actions[bot] (GITHUB_TOKEN). Manual dispatch only.
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: pull request number
+        required: true
+      b64:
+        description: base64 (utf-8) of the body
+        required: true
+      mode:
+        description: comment | edit | review | inline | prbody
+        required: false
+        default: comment
+      target:
+        description: comment id (edit) or file path (inline)
+        required: false
+        default: ''
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    steps:
+      - name: post
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ inputs.pr }}
+          B64: ${{ inputs.b64 }}
+          MODE: ${{ inputs.mode }}
+          TARGET: ${{ inputs.target }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'EOF'
+          import os, json, base64, urllib.request
+          e = os.environ
+          body = base64.b64decode(e['B64']).decode('utf-8')
+          def api(m, p, d=None):
+              r = urllib.request.Request('https://api.github.com/repos/' + e['REPO'] + p, method=m,
+                  data=json.dumps(d).encode() if d is not None else None,
+                  headers={'Authorization': 'Bearer ' + e['TOKEN'], 'Accept': 'application/vnd.github+json'})
+              try:
+                  x = urllib.request.urlopen(r); return x.status, json.loads(x.read() or b'{}')
+              except urllib.error.HTTPError as h:
+                  return h.code, h.read().decode()[:300]
+          mode, pr = e['MODE'], e['PR']
+          if mode == 'comment':
+              st, j = api('POST', '/issues/%s/comments' % pr, {'body': body})
+          elif mode == 'edit':
+              st, j = api('PATCH', '/issues/comments/%s' % e['TARGET'], {'body': body})
+          elif mode == 'review':
+              st, j = api('POST', '/pulls/%s/reviews' % pr, {'event': 'COMMENT', 'body': body})
+          elif mode == 'inline':
+              s, p = api('GET', '/pulls/%s' % pr)
+              st, j = api('POST', '/pulls/%s/comments' % pr, {'body': body, 'commit_id': p['head']['sha'], 'path': e['TARGET'], 'line': 1, 'side': 'RIGHT'})
+          elif mode == 'prbody':
+              st, j = api('PATCH', '/pulls/%s' % pr, {'body': body})
+          else:
+              st, j = 0, 'bad mode'
+          print('C6RESULT', mode, st, j.get('id') if isinstance(j, dict) else j)
+          EOF
